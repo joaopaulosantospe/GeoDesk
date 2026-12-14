@@ -59,6 +59,7 @@ const app = await electron.launch({
 });
 
 const consoleErrors = [];
+let autoModalHandled = false;
 
 async function mainPage() {
   const deadline = Date.now() + 30000;
@@ -82,10 +83,32 @@ page.on('console', (msg) => {
 });
 
 async function openCheckDialog() {
+  await dismissAutoModal();
   await page.getByRole('button', { name: 'Ajuda', exact: true }).click();
   await page.click('button.menu-item:has-text("Verificar Atualizações")');
-  await page.waitForSelector('.modal:has-text("Atualizações do GeoDesk")', { timeout: 15000 });
-  return page.locator('.modal:has-text("Atualizações do GeoDesk")');
+  // Diálogo redesenhado na v1.4.5: .premium-update-overlay (não há mais .modal).
+  const overlay = page.locator('.premium-update-overlay');
+  await overlay.waitFor({ state: 'visible', timeout: 15000 });
+  return overlay;
+}
+
+/**
+ * O UpdateNotification abre o modal sozinho 3s após montar quando detecta
+ * versão nova; o overlay dele cobre a tela e bloqueia o menu Ajuda. Dispensa
+ * uma única vez (`dismissed` impede que ele volte na mesma sessão).
+ */
+async function dismissAutoModal() {
+  if (autoModalHandled) return;
+  const overlay = page.locator('.premium-update-overlay');
+  try {
+    await overlay.waitFor({ state: 'visible', timeout: 6000 });
+    await overlay.click({ position: { x: 6, y: 6 }, force: true });
+    await overlay.waitFor({ state: 'detached', timeout: 5000 });
+  } catch {
+    // Sem modal automático (offline ou já dispensado) — segue normalmente.
+  } finally {
+    autoModalHandled = true;
+  }
 }
 
 await step('Menu Ajuda > Verificar Atualizações detecta versão nova', async () => {
@@ -94,15 +117,15 @@ await step('Menu Ajuda > Verificar Atualizações detecta versão nova', async (
   const modal = await openCheckDialog();
   const text = (await modal.innerText()).replace(/\s+/g, ' ');
   if (!text.includes('v99.0.0')) throw new Error(`texto inesperado: ${text}`);
-  if (!text.includes('Baixar Atualização')) throw new Error('botão de download ausente');
+  if (!text.includes('Atualizar Agora')) throw new Error('botão de download ausente');
   await page.screenshot({ path: `${SHOTS}/atualizacao-disponivel.png` });
   return text.slice(0, 120);
 });
 
-await step('Botão "Baixar Atualização" fecha o diálogo (abre o navegador)', async () => {
+await step('Botão "Atualizar Agora" fecha o diálogo (abre o navegador)', async () => {
   // Só valida o clique; o download real é feito pelo navegador do sistema.
-  await page.click('button:has-text("Baixar Atualização")');
-  await page.waitForSelector('.modal:has-text("Atualizações do GeoDesk")', { state: 'detached', timeout: 10000 });
+  await page.click('button:has-text("Atualizar Agora")');
+  await page.locator('.premium-update-overlay').waitFor({ state: 'detached', timeout: 10000 });
 });
 
 await step('Versão igual à instalada reporta "já atualizado"', async () => {
@@ -113,7 +136,7 @@ await step('Versão igual à instalada reporta "já atualizado"', async () => {
   if (!text.includes('versão mais recente')) throw new Error(`texto inesperado: ${text}`);
   if (!text.includes(`v${current}`)) throw new Error(`não citou v${current}: ${text}`);
   await page.screenshot({ path: `${SHOTS}/atualizacao-atualizado.png` });
-  await page.click('button:has-text("Fechar")');
+  await page.click('button:has-text("Entendido")');
   return `instalada v${current}`;
 });
 
