@@ -107,10 +107,9 @@ if (exists.status === 0) {
   const notes = [
     `## Novidades do GeoDesk ${version}:`,
     ``,
-    `• Cache automático em disco para todos os mapas base (Google Satélite, Google Híbrido, Google Ruas, Esri Satélite e OpenStreetMap)`,
-    `• Funcionamento offline automático: ao ficar sem internet, os mapas carregam as imagens salvas no cache local`,
-    `• Novo mapa base Satélite (Offline): pasta de tiles {z}/{x}/{y} ou arquivo .mbtiles lido direto do disco, sem usar a internet`,
-    `• Selo Sem conexão na barra de status: Street View 360°, ArcGIS REST e verificação de atualizações avisam que precisam de rede e voltam sozinhos quando a conexão retornar`,
+    `• Tiles do OpenStreetMap restaurados: corrigido o bloqueio "403 Access blocked" que impedia os mapas base de carregar após a atualização anterior`,
+    `• Cache de tiles renovado automaticamente: na primeira inicialização as imagens bloqueadas antigas são removidas do cache em disco`,
+    `• Respostas bloqueadas descartadas: tiles baixados com erro do servidor do OSM não são mais salvos no cache`,
   ].join('\n');
   const create = run(
     'gh',
