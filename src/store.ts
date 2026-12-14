@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { BasemapId, LayerRecord, LayerStyle, RightTab, ToolId } from './types';
+import type { BasemapId, LayerRecord, LayerStyle, OfflineTilesInfo, RightTab, ToolId } from './types';
 
 export const layerPalette = [
   '#2563eb', // Royal Blue
@@ -26,10 +26,39 @@ export function uid(prefix = 'id'): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
+/** Estado inicial de conectividade (navegador/Electron expõe `navigator.onLine`). */
+function detectOnline(): boolean {
+  if (typeof navigator === 'undefined') return true;
+  return navigator.onLine !== false;
+}
+
 interface AppState {
   layers: LayerRecord[];
   activeLayerId: string | null;
   basemapId: BasemapId;
+  /**
+   * Mapa base efetivamente desenhado no mapa. Pode diferir de `basemapId`
+   * quando o app está offline: a preferência do usuário é preservada, mas o
+   * mapa exibido vira o vetorial local. Fonte de verdade para os rótulos da UI.
+   */
+  effectiveBasemapId: BasemapId;
+  /**
+   * Conectividade com a internet. Quando `false` o app entra em **modo
+   * offline**: o mapa base online é substituído pelo mapa vetorial local e as
+   * ferramentas que dependem da rede (Street View, ArcGIS REST, atualizações)
+   * são bloqueadas com uma mensagem explicativa.
+   *
+   * Fonte única de verdade para a UI *e* para a escolha do mapa base —
+   * atualizada pelos eventos `online`/`offline` e por falhas consecutivas de
+   * carregamento de tiles.
+   */
+  online: boolean;
+  /**
+   * Fonte de imagem de satélite offline (pasta de tiles `{z}/{x}/{y}` ou
+   * `.mbtiles`). `null` enquanto o usuário não escolher — nesse caso o mapa
+   * base "Satélite (Offline)" cai no mapa vetorial local.
+   */
+  offlineTiles: OfflineTilesInfo | null;
   tool: ToolId;
   rightTab: RightTab;
   rightPanelOpen: boolean;
@@ -46,6 +75,9 @@ interface AppState {
   sendLayerToBack: (id: string) => void;
   setActiveLayer: (id: string | null) => void;
   setBasemap: (id: BasemapId) => void;
+  setEffectiveBasemap: (id: BasemapId) => void;
+  setOnline: (online: boolean) => void;
+  setOfflineTiles: (info: OfflineTilesInfo | null) => void;
   setTool: (tool: ToolId) => void;
   setRightTab: (tab: RightTab) => void;
   setRightPanelOpen: (open: boolean) => void;
@@ -58,6 +90,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   layers: [],
   activeLayerId: null,
   basemapId: 'osm',
+  effectiveBasemapId: detectOnline() ? 'osm' : 'light',
+  online: detectOnline(),
+  offlineTiles: null,
   tool: null,
   rightTab: 'attributes',
   rightPanelOpen: false,
@@ -145,6 +180,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       basemapId: id,
       isDirty: s.layers.length > 0 ? true : s.isDirty,
     })),
+  setEffectiveBasemap: (id) =>
+    set((s) => (s.effectiveBasemapId === id ? {} : { effectiveBasemapId: id })),
+  setOnline: (online) => set((s) => (s.online === online ? {} : { online })),
+  setOfflineTiles: (info) => set({ offlineTiles: info }),
   setTool: (tool) =>
     set((s) => ({
       tool: tool === null ? null : s.tool === tool ? null : tool,

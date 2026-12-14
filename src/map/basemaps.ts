@@ -8,11 +8,23 @@ export interface BasemapDef {
   overlayUrl?: string;
   attribution?: string;
   maxZoom?: number;
+  /**
+   * Mapa base que precisa de uma fonte escolhida pelo usuário (imagem de
+   * satélite no disco). Clicando sem fonte configurada abre o diálogo de
+   * escolha de pasta/arquivo.
+   */
+  needsSetup?: boolean;
 }
 
 export const basemaps: BasemapDef[] = [
   { id: 'dark', label: 'Escuro (Vetor)', online: false },
   { id: 'light', label: 'Claro (Vetor)', online: false },
+  {
+    id: 'offline_satellite',
+    label: 'Satélite (Offline)',
+    online: false,
+    needsSetup: true,
+  },
   {
     id: 'google_hybrid',
     label: 'Google Híbrido (Satélite + Ruas)',

@@ -49,6 +49,7 @@ import {
 } from 'lucide-react';
 import { useAppStore } from '../store';
 import { basemaps } from '../map/basemaps';
+import { pickOfflineTilesSource } from '../map/offlineTiles';
 import { zoomToLayers, zoomToLayer, removeLayerEverywhere, applyLayerVisibility } from '../map/mapContext';
 import { exportMapPNG } from '../export/pngExport';
 import { exportLayerGeoJSON } from '../export/geojsonExport';
@@ -86,7 +87,9 @@ export default function DesktopHeader({
   const activeLayerId = useAppStore((s) => s.activeLayerId);
   const tool = useAppStore((s) => s.tool);
   const setTool = useAppStore((s) => s.setTool);
-  const basemapId = useAppStore((s) => s.basemapId);
+  const effectiveBasemapId = useAppStore((s) => s.effectiveBasemapId);
+  const online = useAppStore((s) => s.online);
+  const offlineTiles = useAppStore((s) => s.offlineTiles);
   const setBasemap = useAppStore((s) => s.setBasemap);
   const setRightTab = useAppStore((s) => s.setRightTab);
   const rightPanelOpen = useAppStore((s) => s.rightPanelOpen);
@@ -115,6 +118,19 @@ export default function DesktopHeader({
   const [updateProgress, setUpdateProgress] = useState<number | null>(null);
   const [updateDownloaded, setUpdateDownloaded] = useState(false);
   const [updateError, setUpdateError] = useState<string | null>(null);
+
+  /**
+   * Escolha de mapa base. O "Satélite (Offline)" depende de uma fonte no
+   * disco: sem pasta de tiles ou `.mbtiles` configurado, o clique abre o
+   * diálogo nativo — e a escolha feita ali já ativa o mapa base sozinha.
+   */
+  const handleBasemapSelect = (id: BasemapId) => {
+    if (id === 'offline_satellite' && !offlineTiles) {
+      void pickOfflineTilesSource();
+      return;
+    }
+    setBasemap(id);
+  };
 
   // ArcGIS REST state
   const [url, setUrl] = useState('');
@@ -183,12 +199,16 @@ export default function DesktopHeader({
       } else if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === 'p' || e.key === 'P')) {
         setTool(tool === 'region-select' ? null : 'region-select');
       } else if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === 's' || e.key === 'S')) {
+        if (tool !== 'street-view' && !useAppStore.getState().online) {
+          setStatus('Street View 360° requer internet — indisponível no modo offline.');
+          return;
+        }
         setTool(tool === 'street-view' ? null : 'street-view');
       }
     }
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [setTool, setRightTab, openRightPanel]);
+  }, [setTool, setRightTab, openRightPanel, setStatus]);
 
   // Lê a versão instalada uma única vez (exibida no "Sobre").
   useEffect(() => {
@@ -233,6 +253,16 @@ export default function DesktopHeader({
   // mostra o resultado num diálogo.
   async function handleCheckUpdates() {
     setActiveMenu(null);
+    if (!online) {
+      setUpdateCheck({
+        status: 'error',
+        current: appVersion ?? '—',
+        latest: null,
+        message: 'Sem conexão com a internet — a verificação de atualizações está desativada no modo offline.',
+      });
+      setStatus('Sem conexão com a internet — verificação de atualizações indisponível.');
+      return;
+    }
     if (!window.geodeskUpdate) {
       setUpdateCheck({
         status: 'error',
@@ -890,10 +920,16 @@ export default function DesktopHeader({
                   <span className="menu-item-text">Selecionar Região por Polígono</span>
                   <span className="menu-item-shortcut">P</span>
                 </button>
-                <button type="button" className="menu-item" onClick={() => { setActiveMenu(null); setTool('street-view'); }}>
+                <button
+                  type="button"
+                  className="menu-item"
+                  disabled={!online}
+                  title={online ? undefined : 'Requer conexão com a internet'}
+                  onClick={() => { setActiveMenu(null); setTool('street-view'); }}
+                >
                   <Compass size={14} />
                   <span className="menu-item-text">Google Street View 360°</span>
-                  <span className="menu-item-shortcut">S</span>
+                  <span className="menu-item-shortcut">{online ? 'S' : 'sem internet'}</span>
                 </button>
 
                 <div className="menu-item-sep" />
@@ -926,13 +962,17 @@ export default function DesktopHeader({
                     type="button"
                     className="menu-item"
                     onClick={() => {
-                      setBasemap(b.id);
+                      handleBasemapSelect(b.id);
                       setActiveMenu(null);
                     }}
                   >
                     <Globe2 size={14} />
                     <span className="menu-item-text">{b.label}</span>
-                    {basemapId === b.id && <Check size={13} color="var(--accent)" />}
+                    {b.online && !online && <span className="menu-item-note">cache offline</span>}
+                    {b.needsSetup && !offlineTiles && (
+                      <span className="menu-item-note">escolher…</span>
+                    )}
+                    {effectiveBasemapId === b.id && <Check size={13} color="var(--accent)" />}
                   </button>
                 ))}
 
@@ -1128,7 +1168,10 @@ export default function DesktopHeader({
           <button
             type="button"
             className={`toolbar-btn ${tool === 'street-view' ? 'active' : ''}`}
-            title="Google Street View 360° (S)"
+            title={
+              online ? 'Google Street View 360° (S)' : 'Google Street View 360° — requer conexão com a internet'
+            }
+            disabled={!online}
             onClick={() => setTool(tool === 'street-view' ? null : 'street-view')}
           >
             <Compass size={14} />
@@ -1242,7 +1285,7 @@ export default function DesktopHeader({
           >
             <MapIcon size={14} />
             <span className="toolbar-btn-text">
-              {basemaps.find((b) => b.id === basemapId)?.label ?? 'Mapa Base'}
+              {basemaps.find((b) => b.id === effectiveBasemapId)?.label ?? 'Mapa Base'}
             </span>
           </button>
 
@@ -1254,13 +1297,18 @@ export default function DesktopHeader({
                   type="button"
                   className="menu-item"
                   onClick={() => {
-                    setBasemap(b.id);
+                    handleBasemapSelect(b.id);
                     setBasemapDropdownOpen(false);
                   }}
                 >
-                  <Globe2 size={13} color={basemapId === b.id ? 'var(--accent)' : 'var(--text-faint)'} />
+                  <Globe2
+                    size={13}
+                    color={effectiveBasemapId === b.id ? 'var(--accent)' : 'var(--text-faint)'}
+                  />
                   <span className="menu-item-text">{b.label}</span>
-                  {basemapId === b.id && <Check size={13} color="var(--accent)" />}
+                  {b.online && !online && <span className="menu-item-note">cache offline</span>}
+                  {b.needsSetup && !offlineTiles && <span className="menu-item-note">escolher…</span>}
+                  {effectiveBasemapId === b.id && <Check size={13} color="var(--accent)" />}
                 </button>
               ))}
             </div>

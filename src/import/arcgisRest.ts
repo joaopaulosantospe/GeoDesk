@@ -10,6 +10,8 @@ import type { FieldDef } from '../types';
 const PAGE_SIZE = 2000;
 const MAX_FEATURES = 20000;
 const AUTH_MESSAGE = 'Serviço indisponível ou exige autenticação.';
+const OFFLINE_MESSAGE =
+  'Sem conexão com a internet — serviços ArcGIS REST estão indisponíveis no modo offline. Carregue um arquivo local (SHP, GPKG, GeoJSON) ou volte a conectar.';
 
 export interface ArcGISLayerRef {
   id: number;
@@ -207,11 +209,12 @@ function deriveGeometryTypes(features: Feature<Geometry>[]): string[] {
 }
 
 async function fetchJson(url: string): Promise<Record<string, unknown>> {
+  if (!useAppStore.getState().online) throw new Error(OFFLINE_MESSAGE);
   let response: Response;
   try {
     response = await fetch(url);
   } catch {
-    throw new Error(AUTH_MESSAGE);
+    throw new Error(useAppStore.getState().online ? AUTH_MESSAGE : OFFLINE_MESSAGE);
   }
   if (response.status === 401 || response.status === 403) throw new Error(AUTH_MESSAGE);
   if (!response.ok) throw new Error(`Serviço ArcGIS indisponível (HTTP ${response.status}).`);

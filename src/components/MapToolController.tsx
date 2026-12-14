@@ -43,6 +43,11 @@ export default function MapToolController() {
         identify.activateIdentify(map);
         setStatus('Ferramenta: Identificar Feição (clique em qualquer feição no mapa)');
       } else if (tool === 'street-view') {
+        // Rede fora: o atalho "S" e o menu podem tentar armar a ferramenta.
+        if (!useAppStore.getState().online) {
+          setStatus('Street View 360° requer internet — indisponível no modo offline.');
+          return;
+        }
         streetView.activateStreetView(map);
         setStatus('Ferramenta: Street View 360° (clique em qualquer via ou ponto no mapa para ver imagens 360°)');
       }

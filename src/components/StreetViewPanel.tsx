@@ -1,11 +1,12 @@
 import { useState } from 'react';
-import { Compass, ExternalLink, Maximize2, Minimize2, X, RefreshCw } from 'lucide-react';
+import { Compass, ExternalLink, Maximize2, Minimize2, RefreshCw, WifiOff, X } from 'lucide-react';
 import { useAppStore } from '../store';
 import { clearStreetViewMarker } from '../analysis/streetView';
 
 export default function StreetViewPanel() {
   const loc = useAppStore((s) => s.streetViewLocation);
   const setLoc = useAppStore((s) => s.setStreetViewLocation);
+  const online = useAppStore((s) => s.online);
   const [maximized, setMaximized] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
 
@@ -75,18 +76,30 @@ export default function StreetViewPanel() {
       </div>
 
       <div className="street-view-body">
-        <iframe
-          key={`${lat}-${lon}-${refreshKey}`}
-          title="Google Street View"
-          src={embedUrl}
-          className="street-view-iframe"
-          allowFullScreen
-          loading="lazy"
-        />
+        {online ? (
+          <iframe
+            key={`${lat}-${lon}-${refreshKey}`}
+            title="Google Street View"
+            src={embedUrl}
+            className="street-view-iframe"
+            allowFullScreen
+            loading="lazy"
+          />
+        ) : (
+          <div className="street-view-offline">
+            <WifiOff size={28} />
+            <strong>Sem conexão com a internet</strong>
+            <span>O Google Street View precisa da rede. O panorama volta automaticamente quando a conexão retornar.</span>
+          </div>
+        )}
       </div>
 
       <div className="street-view-footer">
-        <span>Arraste para girar em 360° · Clique nas setas para andar pela via · Clique no mapa para mudar de ponto</span>
+        <span>
+          {online
+            ? 'Arraste para girar em 360° · Clique nas setas para andar pela via · Clique no mapa para mudar de ponto'
+            : 'Street View pausado — reconecte-se à internet para continuar'}
+        </span>
       </div>
     </div>
   );

@@ -4,6 +4,7 @@ import { addGeoJSONLayer, zoomToLayers } from '../map/mapContext';
 import { useAppStore } from '../store';
 import { deriveFeatureMeta } from './geojsonLoader';
 import { decodeGpkgGeometry, type JsonGeometry } from './wkb';
+import { getSqlEngine, type SqlDatabase, type SqlValue } from './sqlEngine';
 
 /**
  * Leitor de GeoPackage (.gpkg) — formato vetorial usado pelo QGIS e pelo
@@ -13,27 +14,10 @@ import { decodeGpkgGeometry, type JsonGeometry } from './wkb';
  * + WKB) para GeoJSON — a decodificação da geometria está em ./wkb.ts.
  */
 
-type SqlJs = Awaited<ReturnType<typeof import('sql.js/dist/sql-wasm-inline.js').default>>;
-type SqlDatabase = InstanceType<SqlJs['Database']>;
-type SqlValue = string | number | Uint8Array | null;
-
 interface FeatureTable {
   tableName: string;
   geometryColumn: string;
   srsId: number;
-}
-
-let sqlEngine: Promise<SqlJs> | null = null;
-
-/**
- * O SQLite em WebAssembly é carregado só quando um GeoPackage é aberto, para
- * não pesar no início do aplicativo (chunk separado gerado pelo Vite).
- */
-function getEngine(): Promise<SqlJs> {
-  if (!sqlEngine) {
-    sqlEngine = import('sql.js/dist/sql-wasm-inline.js').then((module) => module.default());
-  }
-  return sqlEngine;
 }
 
 export function isGeoPackageFile(name: string): boolean {
@@ -60,7 +44,7 @@ export async function loadGeoPackageBytes(
   onlyTable?: string,
   layerName?: string,
 ): Promise<string[]> {
-  const engine = await getEngine();
+  const engine = await getSqlEngine();
   const db = new engine.Database(bytes);
   try {
     if (!tableExists(db, 'gpkg_contents')) {

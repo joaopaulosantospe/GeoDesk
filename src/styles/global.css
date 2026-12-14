@@ -412,6 +412,22 @@ textarea:focus {
   flex: 1;
 }
 
+/* Indicador de conectividade (modo offline) na barra de status */
+.status-dot-offline {
+  background: var(--amber);
+}
+
+.status-net {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-faint);
+}
+
+.status-net-offline {
+  color: var(--amber);
+  font-weight: 600;
+}
+
 .layer-list {
   flex: 1;
   min-height: 0;
@@ -1984,6 +2000,19 @@ input[type='color']:hover {
   margin-left: 14px;
 }
 
+/* Aviso "sem internet" ao lado de itens que exigem conexão (modo offline) */
+.menu-item-note {
+  font-size: 9px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--amber);
+  background: var(--amber-subtle);
+  border-radius: 3px;
+  padding: 1px 5px;
+  white-space: nowrap;
+}
+
 .menu-item.danger:hover {
   background: var(--red-subtle);
   color: var(--red);
@@ -2592,6 +2621,31 @@ input[type='color']:hover {
   width: 100%;
   height: 100%;
   border: none;
+}
+
+/* Aviso exibido quando a conexão cai com o Street View aberto */
+.street-view-offline {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px;
+  text-align: center;
+  color: var(--text-faint);
+  background: var(--bg-1);
+}
+
+.street-view-offline strong {
+  color: var(--amber);
+  font-size: 13px;
+}
+
+.street-view-offline span {
+  max-width: 280px;
+  font-size: 11.5px;
+  line-height: 1.5;
 }
 
 .street-view-footer {

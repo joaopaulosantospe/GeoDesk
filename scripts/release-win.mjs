@@ -107,9 +107,10 @@ if (exists.status === 0) {
   const notes = [
     `## Novidades do GeoDesk ${version}:`,
     ``,
-    `• Verificação de alterações não salvas: ao fechar o sistema com edições pendentes, exibe diálogo com opções Salvar, Não Salvar e Cancelar`,
-    `• Encerramento seguro e definitivo ao confirmar fechamento do sistema`,
-    `• Indicador dinâmico de alterações não salvas (*) na barra de título`,
+    `• Cache automático em disco para todos os mapas base (Google Satélite, Google Híbrido, Google Ruas, Esri Satélite e OpenStreetMap)`,
+    `• Funcionamento offline automático: ao ficar sem internet, os mapas carregam as imagens salvas no cache local`,
+    `• Novo mapa base Satélite (Offline): pasta de tiles {z}/{x}/{y} ou arquivo .mbtiles lido direto do disco, sem usar a internet`,
+    `• Selo Sem conexão na barra de status: Street View 360°, ArcGIS REST e verificação de atualizações avisam que precisam de rede e voltam sozinhos quando a conexão retornar`,
   ].join('\n');
   const create = run(
     'gh',

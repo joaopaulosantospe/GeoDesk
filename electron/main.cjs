@@ -122,6 +122,296 @@ ipcMain.handle('geodesk:read-related', async (_event, basePath, referencePath) =
 });
 
 // ---------------------------------------------------------------------------
+// Mapa base de satélite offline
+//
+// Duas fontes aceitas, ambas 100% locais (nenhuma requisição de rede):
+//   • pasta de tiles no padrão {z}/{x}/{y}.png — gdal2tiles, QGIS, MapTiler,
+//     Global Mapper;
+//   • arquivo .mbtiles (SQLite com a tabela `tiles`).
+// O processo principal só escolhe/valida o caminho e lê bytes: a montagem do
+// mapa base fica em src/map/offlineTiles.ts.
+// ---------------------------------------------------------------------------
+const TILE_EXTS = ['.png', '.jpg', '.jpeg', '.webp', '.gif'];
+const TILE_DIR_SCAN_CAP = 4000;
+
+/** `z/x/y.ext` dentro da pasta escolhida. */
+function tileFilePath(root, zoom, x, y, ext) {
+  return path.join(root, String(zoom), String(x), `${y}${ext}`);
+}
+
+/** Varre a pasta procurando subpastas numéricas de zoom e a extensão dos tiles. */
+async function probeTileFolder(root) {
+  let entries;
+  try {
+    entries = await fs.readdir(root, { withFileTypes: true });
+  } catch {
+    return { ok: false, error: `Não foi possível ler a pasta "${root}".` };
+  }
+
+  const zooms = entries
+    .filter((e) => e.isDirectory() && /^\d+$/.test(e.name))
+    .map((e) => Number(e.name))
+    .sort((a, b) => a - b);
+
+  if (zooms.length === 0) {
+    return {
+      ok: false,
+      error:
+        'A pasta escolhida não contém tiles. Esperado o padrão z/x/y (subpastas numéricas como 12/2345/1430.png).',
+    };
+  }
+
+  const ext = await detectTileExt(root, zooms[zooms.length - 1]);
+  if (!ext) {
+    return { ok: false, error: 'Nenhum arquivo de tile (png/jpg/webp/gif) encontrado na pasta.' };
+  }
+
+  const count = await countTiles(root, zooms);
+  return {
+    ok: true,
+    kind: 'folder',
+    path: root,
+    name: path.basename(root) || root,
+    ext,
+    minZoom: zooms[0],
+    maxZoom: zooms[zooms.length - 1],
+    tiles: count.total,
+    tilesCapped: count.capped,
+  };
+}
+
+async function detectTileExt(root, zoom) {
+  const zDir = path.join(root, String(zoom));
+  let xs;
+  try {
+    xs = await fs.readdir(zDir, { withFileTypes: true });
+  } catch {
+    return null;
+  }
+  for (const x of xs) {
+    if (!x.isDirectory()) continue;
+    let files;
+    try {
+      files = await fs.readdir(path.join(zDir, x.name));
+    } catch {
+      continue;
+    }
+    for (const file of files) {
+      const ext = path.extname(file).toLowerCase();
+      if (TILE_EXTS.includes(ext)) return ext;
+    }
+  }
+  return null;
+}
+
+async function countTiles(root, zooms) {
+  let total = 0;
+  let dirs = 0;
+  for (const zoom of zooms) {
+    let xs;
+    try {
+      xs = await fs.readdir(path.join(root, String(zoom)), { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const x of xs) {
+      if (!x.isDirectory()) continue;
+      if (++dirs > TILE_DIR_SCAN_CAP) return { total, capped: true };
+      try {
+        const files = await fs.readdir(path.join(root, String(zoom), x.name));
+        total += files.length;
+      } catch {
+        // Pasta ilegível — segue com o restante da contagem.
+      }
+    }
+  }
+  return { total, capped: false };
+}
+
+/** Valida um caminho escolhido pelo usuário ou vindo de um projeto salvo. */
+async function probeOfflineTiles(target) {
+  if (typeof target !== 'string' || target.trim() === '') {
+    return { ok: false, error: 'Nenhum caminho informado.' };
+  }
+  const cleaned = target.trim().replace(/^file:\/\//i, '');
+  try {
+    const stat = await fs.stat(cleaned);
+    if (stat.isDirectory()) return await probeTileFolder(cleaned);
+
+    if (/\.mbtiles$/i.test(cleaned)) {
+      const handle = await fs.open(cleaned, 'r');
+      try {
+        const buffer = Buffer.alloc(16);
+        await handle.read(buffer, 0, 16, 0);
+        if (buffer.toString('latin1', 0, 15) !== 'SQLite format 3') {
+          return { ok: false, error: 'O arquivo .mbtiles não é um banco SQLite válido.' };
+        }
+      } finally {
+        await handle.close();
+      }
+      return {
+        ok: true,
+        kind: 'mbtiles',
+        path: cleaned,
+        name: path.basename(cleaned).replace(/\.mbtiles$/i, ''),
+      };
+    }
+
+    return {
+      ok: false,
+      error: 'Escolha uma pasta de tiles (padrão z/x/y) ou um arquivo .mbtiles.',
+    };
+  } catch (error) {
+    return { ok: false, error: `Caminho inválido ou inacessível: ${error.message}` };
+  }
+}
+
+// Diálogo nativo: o usuário aponta a pasta de tiles ou o .mbtiles de satélite.
+ipcMain.handle('geodesk:pick-offline-tiles', async (event) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  const { dialog } = require('electron');
+  const result = await dialog.showOpenDialog(win, {
+    title: 'Selecionar imagem de satélite offline',
+    properties: ['openDirectory', 'openFile'],
+    filters: [
+      { name: 'MBTiles de imagem (*.mbtiles)', extensions: ['mbtiles'] },
+      { name: 'Todos os Arquivos (*.*)', extensions: ['*'] },
+    ],
+    buttonLabel: 'Usar como mapa base',
+  });
+  if (result.canceled || !result.filePaths.length) return null;
+  return await probeOfflineTiles(result.filePaths[0]);
+});
+
+// Revalida um caminho já configurado (abertura de projeto / início do app).
+ipcMain.handle('geodesk:probe-offline-tiles', async (_event, target) => {
+  return await probeOfflineTiles(target);
+});
+
+// Lê bytes de um arquivo local (tiles da pasta e o próprio .mbtiles).
+ipcMain.handle('geodesk:read-file', async (_event, filePath) => {
+  if (typeof filePath !== 'string' || filePath.trim() === '') return null;
+  try {
+    return new Uint8Array(await fs.readFile(filePath));
+  } catch {
+    return null;
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Cache persistente de tiles de satélite / mapas base (funciona sem internet)
+// ---------------------------------------------------------------------------
+
+/**
+ * Versão do layout/conteúdo do cache em disco.
+ *
+ * A v1 do cache (GeoDesk 1.4.5) baixava os tiles com `Accept` curinga, o que faz
+ * o CDN do OpenStreetMap responder HTTP 200 com a imagem de bloqueio
+ * ("Access blocked"). Essas imagens foram gravadas em `tile-cache/osm/`.
+ * Ao detectar uma versão anterior, apagamos apenas a pasta afetada (`osm`)
+ * para que o mapa volte a baixar tiles reais. Os demais mapas base (Google,
+ * Esri) não são bloqueados e mantêm o cache.
+ */
+const TILE_CACHE_VERSION = 2;
+
+async function upgradeTileCacheIfNeeded() {
+  const root = tileCacheRoot();
+  const marker = path.join(root, '.cache-version');
+  try {
+    const current = Number((await fs.readFile(marker, 'utf8')).trim());
+    if (Number.isFinite(current) && current >= TILE_CACHE_VERSION) return;
+  } catch {
+    // Sem marcador: cache vazio (instalação nova) ou v1 — apaga e regrava.
+  }
+  try {
+    await fs.rm(path.join(root, 'osm'), { recursive: true, force: true });
+  } catch {
+    // Ignora: o objetivo é só não deixar tiles bloqueados para trás.
+  }
+  try {
+    await fs.mkdir(root, { recursive: true });
+    await fs.writeFile(marker, String(TILE_CACHE_VERSION), 'utf8');
+  } catch {
+    // Sem marcador a limpeza será refeita na próxima abertura — inofensivo.
+  }
+}
+
+function tileCacheRoot() {
+  return path.join(app.getPath('userData'), 'tile-cache');
+}
+
+function tileCachePath(basemapId, z, x, y) {
+  const safeId = String(basemapId || '').replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!safeId) return null;
+  const zi = Math.trunc(Number(z));
+  const xi = Math.trunc(Number(x));
+  const yi = Math.trunc(Number(y));
+  if (!Number.isFinite(zi) || !Number.isFinite(xi) || !Number.isFinite(yi) || zi < 0 || xi < 0 || yi < 0) {
+    return null;
+  }
+  return path.join(tileCacheRoot(), safeId, String(zi), String(xi), `${yi}.tile`);
+}
+
+ipcMain.handle('geodesk:tile-cache-get', async (_event, basemapId, z, x, y) => {
+  const file = tileCachePath(basemapId, z, x, y);
+  if (!file) return null;
+  try {
+    return new Uint8Array(await fs.readFile(file));
+  } catch {
+    return null;
+  }
+});
+
+ipcMain.handle('geodesk:tile-cache-put', async (_event, basemapId, z, x, y, bytes) => {
+  const file = tileCachePath(basemapId, z, x, y);
+  if (!file || !bytes) return false;
+  try {
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, Buffer.from(bytes));
+    return true;
+  } catch {
+    return false;
+  }
+});
+
+ipcMain.handle('geodesk:tile-cache-stats', async () => {
+  const root = tileCacheRoot();
+  let tiles = 0;
+  let bytes = 0;
+  async function walk(dir) {
+    let entries;
+    try {
+      entries = await fs.readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        await walk(full);
+      } else if (entry.isFile()) {
+        try {
+          const st = await fs.stat(full);
+          tiles += 1;
+          bytes += st.size;
+        } catch {}
+      }
+    }
+  }
+  await walk(root);
+  return { tiles, bytes };
+});
+
+ipcMain.handle('geodesk:tile-cache-clear', async () => {
+  try {
+    await fs.rm(tileCacheRoot(), { recursive: true, force: true });
+    return true;
+  } catch {
+    return false;
+  }
+});
+
+// ---------------------------------------------------------------------------
 // Atualizações
 //
 // App empacotado: electron-updater consulta o manifesto "latest.yml" publicado
@@ -540,6 +830,7 @@ function createWindow(immediate) {
 const { registerFileAssociations } = require('./registerAssoc.cjs');
 
 app.whenReady().then(() => {
+  upgradeTileCacheIfNeeded().catch(() => {});
   try {
     registerFileAssociations(app);
   } catch (err) {

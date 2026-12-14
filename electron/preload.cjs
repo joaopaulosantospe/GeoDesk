@@ -29,6 +29,20 @@ contextBridge.exposeInMainWorld('geodeskDisk', {
     ipcRenderer.on('geodesk:open-file', handler);
     return () => ipcRenderer.removeListener('geodesk:open-file', handler);
   },
+  /**
+   * Mapa base de satélite offline (pasta de tiles {z}/{x}/{y} ou .mbtiles):
+   * o diálogo escolhe/valida e devolve o resultado; probe revalida um caminho
+   * já configurado; readFile devolve os bytes de qualquer arquivo local.
+   */
+  pickOfflineTiles: () => ipcRenderer.invoke('geodesk:pick-offline-tiles'),
+  probeOfflineTiles: (target) => ipcRenderer.invoke('geodesk:probe-offline-tiles', target),
+  readFile: (filePath) => ipcRenderer.invoke('geodesk:read-file', filePath),
+  tileCacheGet: (basemapId, z, x, y) =>
+    ipcRenderer.invoke('geodesk:tile-cache-get', basemapId, z, x, y),
+  tileCachePut: (basemapId, z, x, y, bytes) =>
+    ipcRenderer.invoke('geodesk:tile-cache-put', basemapId, z, x, y, bytes),
+  tileCacheStats: () => ipcRenderer.invoke('geodesk:tile-cache-stats'),
+  tileCacheClear: () => ipcRenderer.invoke('geodesk:tile-cache-clear'),
 });
 
 /**

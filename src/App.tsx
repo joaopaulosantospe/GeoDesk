@@ -1,5 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
-import { initMap, setBasemap as setMapBasemap, updateMapSize, whenMapReady } from './map/mapContext';
+import {
+  initMap,
+  resetTileHealth,
+  setBasemap as setMapBasemap,
+  syncBasemap,
+  updateMapSize,
+  whenMapReady,
+} from './map/mapContext';
+import { startConnectivityWatcher } from './offline';
+import { restoreOfflineTiles } from './map/offlineTiles';
 import { openStartupFile, openPathFromDisk } from './import/externalFile';
 import { saveProject, getCurrentProjectName } from './export/projectManager';
 import { useAppStore } from './store';
@@ -36,6 +45,23 @@ export default function App() {
   useEffect(() => {
     setMapBasemap(basemapId);
   }, [basemapId]);
+
+  // Modo offline: mantém `store.online` em dia e reaplica o mapa base. Sem
+  // internet o mapa vira o vetorial local; ao voltar a conexão, o mapa base
+  // escolhido pelo usuário é restaurado automaticamente.
+  useEffect(() => {
+    return startConnectivityWatcher((online) => {
+      if (online) resetTileHealth();
+      syncBasemap();
+    });
+  }, []);
+
+  // Restaura a imagem de satélite offline escolhida na sessão anterior
+  // (pasta de tiles `{z}/{x}/{y}` ou `.mbtiles`) — o caminho fica no
+  // localStorage e é revalidado no disco a cada abertura.
+  useEffect(() => {
+    void restoreOfflineTiles();
+  }, []);
 
   useEffect(() => {
     // Arquivo passado pelo Windows ao iniciar o app (duplo clique ou

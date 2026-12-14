@@ -7,6 +7,7 @@ import { useAppStore } from '../store';
 export default function StatusBar() {
   const status = useAppStore((s) => s.status);
   const layers = useAppStore((s) => s.layers);
+  const online = useAppStore((s) => s.online);
   const [coord, setCoord] = useState<string>('—');
   const [zoom, setZoom] = useState<string>('—');
   const [selCount, setSelCount] = useState(0);
@@ -41,13 +42,23 @@ export default function StatusBar() {
   return (
     <footer className="status-bar">
       <span>
-        <span className="status-dot" />
+        <span className={`status-dot${online ? '' : ' status-dot-offline'}`} />
         {status}
       </span>
       <span>{layers.length} camadas</span>
       <span>{totalFeatures} feições</span>
       {selCount > 0 && <span style={{ color: 'var(--pink)' }}>{selCount} selecionadas</span>}
       <span className="status-spacer" />
+      <span
+        className={`status-net${online ? '' : ' status-net-offline'}`}
+        title={
+          online
+            ? 'Conectado à internet'
+            : 'Modo offline: mapa base local (vetor) ativo. Street View, ArcGIS REST e atualizações ficam indisponíveis até a conexão voltar.'
+        }
+      >
+        {online ? 'Online' : 'Sem conexão'}
+      </span>
       <span>EPSG:3857 · WGS 84 / Pseudo-Mercator</span>
       <span>Zoom {zoom}</span>
       <span style={{ minWidth: 150, textAlign: 'right' }}>{coord}</span>

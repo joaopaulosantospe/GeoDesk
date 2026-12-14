@@ -13,8 +13,16 @@ import type BaseLayer from 'ol/layer/Base.js';
 import type Feature from 'ol/Feature.js';
 import type { FeatureLike } from 'ol/Feature.js';
 import type { Geometry } from 'ol/geom.js';
+import type ImageTile from 'ol/ImageTile.js';
 import type { GeoJSON as GeoJsonRoot } from 'geojson';
 import { basemaps } from './basemaps';
+import type { BasemapDef } from './basemaps';
+import { getOfflineTileSource } from './offlineTileSource';
+import {
+  fetchAndCacheTileBlobUrl,
+  getCachedTileBlobUrl,
+  transparentTileUrl,
+} from './tileCache';
 import { fontStack } from '../labels';
 import { nextLayerStyle, uid, useAppStore } from '../store';
 import type { BasemapId, LayerRecord, LayerSourceKind, LayerStyle } from '../types';
@@ -28,6 +36,32 @@ let selectionLayer: VectorLayer<VectorSource<Feature<Geometry>>> | null = null;
 let contextSource: VectorSource<Feature<Geometry>> | null = null;
 let contextLayer: VectorLayer<VectorSource<Feature<Geometry>>> | null = null;
 let currentBasemap: BasemapId = 'light';
+
+/**
+ * Mapa base escolhido pelo usuário — nunca é sobrescrito pelo modo offline.
+ * O que varia é apenas o que de fato é exibido (`currentBasemap`).
+ */
+let requestedBasemap: BasemapId = 'light';
+
+/** Último mapa vetorial local exibido, para manter o estilo ao ficar offline. */
+let lastLocalBasemap: 'dark' | 'light' = 'light';
+
+/** Falhas consecutivas de carregamento de tiles do mapa base online. */
+let tileFailures = 0;
+
+/** Marca que o mapa base online parou de responder (falha de rede não anunciada). */
+let onlineSourceBroken = false;
+
+/** Último estado "mapa base online exibido" — usado para avisar transições. */
+let prevOnlineSourceShown: boolean | null = null;
+
+/** Quantas falhas seguidas de tile confirmam que a rede caiu. */
+const TILE_FAILURE_LIMIT = 6;
+
+/** Cadência da nova tentativa de voltar ao mapa base online. */
+const OFFLINE_RETRY_MS = 45000;
+
+let offlineRetryTimer: ReturnType<typeof setTimeout> | null = null;
 const graticuleStroke = new Stroke({ color: 'rgba(15, 23, 42, 0.08)', width: 1 });
 const vectorRegistry = new Map<string, VectorLayer<VectorSource<Feature<Geometry>>>>();
 let readyResolve: ((m: OlMap) => void) | null = null;
@@ -69,7 +103,7 @@ export function initMap(container: HTMLElement): OlMap {
   contextSource = new VectorSource<Feature<Geometry>>();
   contextLayer = new VectorLayer({
     source: contextSource,
-    zIndex: 2,
+    zIndex: -1,
   });
 
   selectionSource = new VectorSource<Feature<Geometry>>();
@@ -113,47 +147,217 @@ export function getMap(): OlMap | null {
   return map;
 }
 
+/**
+ * Define o mapa base escolhido pelo usuário (não mexe no estado de conexão).
+ * Cada escolha é uma nova tentativa: reinicia o contador de falhas de tile.
+ */
 export function setBasemap(id: BasemapId): void {
+  requestedBasemap = id;
+  resetTileHealth();
+  syncBasemap();
+}
+
+/** Mapa base pedido pelo usuário (guardado nos projetos `.geodesk`). */
+export function getRequestedBasemap(): BasemapId {
+  return requestedBasemap;
+}
+
+/** Mapa base efetivamente desenhado no momento (pode ser o fallback local). */
+export function getEffectiveBasemap(): BasemapId {
+  return currentBasemap;
+}
+
+/**
+ * Zera o detector de falhas de rede. Chamado quando o usuário força uma nova
+ * tentativa (trocar de mapa base) ou quando o sistema reporta volta de conexão.
+ */
+export function resetTileHealth(): void {
+  cancelOfflineRetry();
+  tileFailures = 0;
+  onlineSourceBroken = false;
+}
+
+function cancelOfflineRetry(): void {
+  if (offlineRetryTimer !== null) {
+    clearTimeout(offlineRetryTimer);
+    offlineRetryTimer = null;
+  }
+}
+
+/**
+ * Tenta voltar ao mapa base online depois de um tempo.
+ *
+ * O evento `online` só dispara quando `navigator.onLine` mudou; se a rede caiu
+ * por DNS/roteador/captive portal, o navegador continua achando que está
+ * conectado e nenhum evento chega. Sem esta retentativa o app ficaria preso no
+ * fallback local até o usuário trocar de mapa base na mão.
+ */
+function scheduleOfflineRetry(): void {
+  if (offlineRetryTimer !== null) return;
+  if (typeof navigator === 'undefined' || navigator.onLine === false) return;
+
+  offlineRetryTimer = setTimeout(() => {
+    offlineRetryTimer = null;
+    if (typeof navigator === 'undefined' || navigator.onLine === false) return;
+    resetTileHealth();
+    syncBasemap();
+  }, OFFLINE_RETRY_MS);
+}
+
+/** Mapa vetorial local usado quando o mapa escolhido depende da internet. */
+function localFallback(requested: BasemapId): 'dark' | 'light' {
+  if (requested === 'dark' || requested === 'light') return requested;
+  return lastLocalBasemap;
+}
+
+/** Avisa na barra de status quando o mapa base online entra ou sai de cena. */
+function reportBasemapConnectivity(shown: boolean, fallback: boolean): void {
+  if (prevOnlineSourceShown === shown) return;
+  const previous = prevOnlineSourceShown;
+  prevOnlineSourceShown = shown;
+
+  if (shown) {
+    if (previous === false) {
+      useAppStore.getState().setStatus('Conexão restabelecida — mapa base online restaurado.');
+    }
+  } else if (fallback) {
+    useAppStore
+      .getState()
+      .setStatus('Sem conexão com a internet — exibindo tiles em cache local (offline).');
+  }
+}
+
+/**
+ * (Re)aplica o mapa base levando em conta a conectividade.
+ *
+ * Sem internet (ou com a rede de tiles falhando) os mapas base online passam a
+ * ler os tiles já salvos no cache em disco (`tile-cache`), mantendo o mapa
+ * vetorial local visível atrás das áreas ainda não cacheadas.
+ */
+export function syncBasemap(): void {
+  const def = basemaps.find((b) => b.id === requestedBasemap);
+  const wantsOnline = Boolean(def?.online && def.url);
+  const canShowOnline = wantsOnline && useAppStore.getState().online && !onlineSourceBroken;
+  const canShowCachedOffline = wantsOnline && !canShowOnline && Boolean(def?.url);
+
+  // Satélite do disco: só é desenhado se o usuário já tiver escolhido a
+  // pasta de tiles ou o .mbtiles; sem isso cai no mapa vetorial local.
+  const offlineTiles = useAppStore.getState().offlineTiles;
+  const canShowOfflineTiles = requestedBasemap === 'offline_satellite' && offlineTiles !== null;
+
+  const useFallback = requestedBasemap === 'offline_satellite' && !canShowOfflineTiles;
+  const id: BasemapId = useFallback ? localFallback(requestedBasemap) : requestedBasemap;
+  const effective = basemaps.find((b) => b.id === id) ?? def;
+
   currentBasemap = id;
-  const def = basemaps.find((b) => b.id === id);
+  if (id === 'dark' || id === 'light') lastLocalBasemap = id;
+  useAppStore.getState().setEffectiveBasemap(id);
+
+  reportBasemapConnectivity(canShowOnline, canShowCachedOffline);
 
   if (map) {
-    const vp = map?.getViewport();
-    if (vp) vp.style.backgroundColor = id === 'dark' ? '#0a0c10' : '#f8fafc';
+    const vp = map.getViewport();
+    if (vp) {
+      vp.style.backgroundColor =
+        id === 'dark' || id === 'offline_satellite' ? '#0a0c10' : '#f8fafc';
+    }
   }
 
-  if (basemapLayer && def?.online && def.url) {
+  if (canShowOfflineTiles && offlineTiles && basemapLayer) {
+    basemapLayer.setSource(getOfflineTileSource(offlineTiles));
     basemapLayer.setVisible(true);
-    basemapLayer.setSource(
-      new XYZ({
-        url: def.url,
-        attributions: def.attribution ?? '',
-        maxZoom: def.maxZoom ?? 18,
-        crossOrigin: 'anonymous',
-      })
-    );
+  } else if (basemapLayer && (canShowOnline || canShowCachedOffline) && effective?.url) {
+    basemapLayer.setSource(createTileSource(effective, effective.id, canShowOnline));
+    basemapLayer.setVisible(true);
   } else {
+    basemapLayer?.setSource(null);
     basemapLayer?.setVisible(false);
   }
 
+  const showingFullBasemap = canShowOfflineTiles || (canShowOnline && Boolean(effective?.url));
+
   if (labelsLayer) {
-    if (def?.overlayUrl) {
-      labelsLayer.setVisible(true);
+    if ((canShowOnline || canShowCachedOffline) && effective?.overlayUrl) {
       labelsLayer.setSource(
-        new XYZ({
-          url: def.overlayUrl,
-          maxZoom: def.maxZoom ?? 18,
-          crossOrigin: 'anonymous',
-        })
+        createTileSource(
+          { ...effective, url: effective.overlayUrl, attribution: undefined },
+          `${effective.id}_labels`,
+          canShowOnline,
+        ),
       );
+      labelsLayer.setVisible(true);
     } else {
+      labelsLayer.setSource(null);
       labelsLayer.setVisible(false);
     }
   }
 
-  contextLayer?.setVisible(!def?.online);
-  contextLayer?.setStyle(contextStyle(id));
+  contextLayer?.setVisible(!showingFullBasemap);
+  contextLayer?.setStyle(contextStyle(canShowCachedOffline ? lastLocalBasemap : id));
   graticuleStroke.setColor(id === 'light' ? 'rgba(15, 23, 42, 0.08)' : 'rgba(148, 163, 184, 0.12)');
+}
+
+/**
+ * Fonte de tiles com cache persistente em disco:
+ * - Online: tenta o cache em disco primeiro; se não existir, baixa da rede e salva no cache.
+ * - Offline: lê apenas do cache em disco e usa tile transparente onde não há cache.
+ */
+function createTileSource(def: BasemapDef, cacheId: string, onlineMode: boolean): XYZ {
+  const source = new XYZ({
+    url: def.url ?? '',
+    attributions: def.attribution ?? '',
+    maxZoom: def.maxZoom ?? 18,
+    crossOrigin: 'anonymous',
+    tileLoadFunction: (tile, src) => {
+      const imageTile = tile as ImageTile;
+      const image = imageTile.getImage() as HTMLImageElement | null;
+      if (!image) return;
+      const [z, x, y] = imageTile.getTileCoord();
+
+      void (async () => {
+        const cached = await getCachedTileBlobUrl(cacheId, z, x, y);
+        if (cached) {
+          image.src = cached;
+          return;
+        }
+        if (!onlineMode) {
+          image.src = transparentTileUrl();
+          return;
+        }
+        try {
+          const fetched = await fetchAndCacheTileBlobUrl(cacheId, z, x, y, src);
+          if (fetched) {
+            image.src = fetched;
+          } else {
+            imageTile.setState(3); // TileState.ERROR
+          }
+        } catch {
+          imageTile.setState(3); // TileState.ERROR
+        }
+      })();
+    },
+  });
+  if (onlineMode) {
+    source.on('tileloaderror', handleTileError);
+    source.on('tileloadend', handleTileSuccess);
+  }
+  return source;
+}
+
+function handleTileError(): void {
+  if (onlineSourceBroken) return;
+  tileFailures += 1;
+  if (tileFailures < TILE_FAILURE_LIMIT) return;
+
+  // Rede caiu sem disparar o evento `offline` (DNS, roteador, captive portal).
+  onlineSourceBroken = true;
+  useAppStore.getState().setOnline(false);
+  syncBasemap();
+  scheduleOfflineRetry();
+}
+
+function handleTileSuccess(): void {
+  tileFailures = 0;
 }
 
 function contextStyle(id: BasemapId) {

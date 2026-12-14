@@ -1,8 +1,9 @@
 import { getMap, getBasemapLayer, getLayerGeoJSON, addGeoJSONLayer, unregisterVectorLayer, zoomToLayers, setBasemap as applyBasemap } from '../map/mapContext';
+import { configureOfflineTiles } from '../map/offlineTiles';
 import { useAppStore } from '../store';
 import { clearRegion, getRegionResult } from '../analysis/regionSelect';
 import { downloadText } from './download';
-import type { BasemapId, LayerRecord, LayerStyle, JoinedTable } from '../types';
+import type { BasemapId, LayerRecord, LayerStyle, JoinedTable, OfflineTilesRef } from '../types';
 
 export interface SerializedLayer {
   record: LayerRecord;
@@ -22,6 +23,12 @@ export interface GeoDeskProject {
     zoom: number;
   };
   basemapId: BasemapId;
+  /**
+   * Fonte do mapa base "Satélite (Offline)" usada pelo projeto — apenas o
+   * caminho (`kind` + `path`); o restante é recalculado na abertura.
+   * Ausente em projetos antigos e em projetos que não usam satélite local.
+   */
+  offlineTiles?: OfflineTilesRef;
   activeLayerId: string | null;
   layers: SerializedLayer[];
 }
@@ -91,6 +98,9 @@ export function serializeCurrentProject(name?: string): GeoDeskProject {
       zoom,
     },
     basemapId: store.basemapId,
+    ...(store.offlineTiles
+      ? { offlineTiles: { kind: store.offlineTiles.kind, path: store.offlineTiles.path } }
+      : {}),
     activeLayerId: store.activeLayerId,
     layers: serializedLayers,
   };
@@ -201,6 +211,12 @@ export async function loadProjectFile(file: File, projectPathOverride?: string |
     const baseName = file.name.replace(/\.geodesk$/i, '') || proj.name || 'meu-projeto';
     setCurrentProjectName(baseName);
     setCurrentProjectFilePath(null);
+  }
+
+  // Restaura a fonte do satélite offline antes do mapa base: sem ela o
+  // "Satélite (Offline)" cairia no mapa vetorial local.
+  if (proj.offlineTiles?.path) {
+    await configureOfflineTiles(proj.offlineTiles.path);
   }
 
   // Restaura Basemap

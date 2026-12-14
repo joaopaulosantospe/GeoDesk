@@ -36,7 +36,49 @@ interface GeodeskDiskApi {
   onRequestClose?(callback: () => void): () => void;
   /** Registra listener para arquivos abertos enquanto o aplicativo já está em execução. */
   onOpenFile?(callback: (filePath: string) => void): () => void;
+
+  // -------------------------------------------------------------------------
+  // Mapa base de satélite offline (pasta de tiles {z}/{x}/{y} ou .mbtiles)
+  // -------------------------------------------------------------------------
+
+  /**
+   * Abre o diálogo nativo para o usuário escolher a pasta de tiles ou o
+   * arquivo `.mbtiles`. O processo principal já valida e devolve os
+   * metadados; `null` quando o diálogo é cancelado.
+   */
+  pickOfflineTiles(): Promise<OfflineTilesProbe>;
+  /** Revalida um caminho já configurado (abertura de projeto / início). */
+  probeOfflineTiles(target: string): Promise<OfflineTilesProbe>;
+  /** Lê os bytes de qualquer arquivo local (tiles da pasta e o .mbtiles). */
+  readFile(filePath: string): Promise<Uint8Array | null>;
+
+  // -------------------------------------------------------------------------
+  // Cache automático e download de área para uso offline (mapas de satélite)
+  // -------------------------------------------------------------------------
+  tileCacheGet(basemapId: string, z: number, x: number, y: number): Promise<Uint8Array | null>;
+  tileCachePut(basemapId: string, z: number, x: number, y: number, bytes: Uint8Array): Promise<boolean>;
+  tileCacheStats(): Promise<{ tiles: number; bytes: number }>;
+  tileCacheClear(): Promise<boolean>;
 }
+
+/**
+ * Resultado da validação de uma fonte de tiles offline no disco.
+ * Para `.mbtiles` só o caminho chega pronto: faixa de zoom e contagem são
+ * lidas depois, quando o banco é aberto no renderer (sql.js).
+ */
+type OfflineTilesProbe =
+  | {
+      ok: true;
+      kind: 'folder';
+      path: string;
+      name: string;
+      ext: string;
+      minZoom: number;
+      maxZoom: number;
+      tiles: number;
+    }
+  | { ok: true; kind: 'mbtiles'; path: string; name: string }
+  | { ok: false; error: string };
 
 interface Window {
   geodeskDisk?: GeodeskDiskApi;

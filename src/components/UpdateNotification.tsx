@@ -10,9 +10,11 @@
  * Se o usuário clicou "Lembrar depois", não incomoda de novo na mesma sessão.
  */
 import { useState, useEffect, useCallback } from 'react';
+import { useAppStore } from '../store';
 import UpdateModal from './UpdateModal';
 
 export default function UpdateNotification() {
+  const online = useAppStore((s) => s.online);
   const [check, setCheck] = useState<GeodeskUpdateCheck | null>(null);
   const [dismissed, setDismissed] = useState(false);
   const [downloading, setDownloading] = useState(false);
@@ -20,10 +22,12 @@ export default function UpdateNotification() {
   const [downloaded, setDownloaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Verificação automática na abertura com 3s de atraso
+  // Verificação automática na abertura com 3s de atraso.
+  // No modo offline a rede não é consultada; quando a conexão volta, o efeito
+  // roda de novo e a verificação é reagendada.
   useEffect(() => {
     const api = window.geodeskUpdate;
-    if (!api) return;
+    if (!api || !online) return;
 
     let cancelled = false;
     const timer = setTimeout(async () => {
@@ -42,7 +46,7 @@ export default function UpdateNotification() {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, []);
+  }, [online]);
 
   // Listeners de progresso do electron-updater
   useEffect(() => {

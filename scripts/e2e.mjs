@@ -1,5 +1,5 @@
 import { _electron as electron } from 'playwright-core';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { writeShapefileFixture } from './lib/fixture-shp.mjs';
@@ -28,6 +28,11 @@ function step(name, fn) {
 }
 
 const consoleErrors = [];
+/** Erros de console capturados enquanto a rede está emulada como "offline".
+ *  Falhas de carregamento de recurso são esperadas nesse estado e são
+ *  filtradas na checagem final — erros de página continuam sendo reais. */
+const offlineNoise = [];
+let capturingOfflineNoise = false;
 
 const app = await electron.launch({
   executablePath: 'D:/geodesk/node_modules/electron/dist/electron.exe',
@@ -36,10 +41,29 @@ const app = await electron.launch({
   timeout: 60000,
 });
 
-const page = await app.firstWindow();
+/**
+ * `app.firstWindow()` devolve a primeira janela criada — que é o **splash**,
+ * destruído logo em seguida, derrubando o `page` do Playwright no meio do
+ * teste (falha intermitente). Esperamos a janela principal (a que carrega
+ * `index.html`) e só então conectamos os listeners de erro.
+ */
+async function waitForMainPage() {
+  const deadline = Date.now() + 30000;
+  while (Date.now() < deadline) {
+    for (const win of app.windows()) {
+      if (win.url().includes('index.html')) return win;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  throw new Error('janela principal (index.html) não abriu em 30s');
+}
+
+const page = await waitForMainPage();
 page.on('pageerror', (e) => consoleErrors.push(`pageerror: ${e.message}`));
 page.on('console', (msg) => {
-  if (msg.type() === 'error') consoleErrors.push(`console: ${msg.text()}`);
+  if (msg.type() !== 'error') return;
+  const target = capturingOfflineNoise ? offlineNoise : consoleErrors;
+  target.push(`console: ${msg.text()}`);
 });
 
 const layerByName = (name) =>
@@ -198,7 +222,93 @@ await step('Shapefile individual (.shp só): companions do disco montam a tabela
   return `cabeçalhos ${headers.filter(Boolean).join(', ')}; ${rows} linhas`;
 });
 
+await step('Modo offline: cache local, indicador e bloqueios', async () => {
+  // Parte de um mapa base online ativo (OpenStreetMap).
+  await setBasemap(page, 'OpenStreetMap');
+  await page.waitForTimeout(1200);
+  const seletor = 'button[title="Alternar Mapa Base de Fundo"]';
+  const rotuloOnline = ((await page.textContent(seletor).catch(() => '')) ?? '').trim();
+  if (!rotuloOnline.includes('OpenStreetMap')) {
+    throw new Error(`seletor não mostrou OpenStreetMap: "${rotuloOnline}"`);
+  }
+
+  // Simula queda da rede no próprio Electron (navigator.onLine + eventos).
+  capturingOfflineNoise = true;
+  await app.context().setOffline(true);
+
+  // Sem internet o mapa base escolhido continua selecionado e passa a ler os
+  // tiles já salvos no cache em disco (`tile-cache`), anunciado na barra.
+  let status = '';
+  for (let i = 0; i < 24; i++) {
+    await page.waitForTimeout(500);
+    status = (await page.textContent('.status-bar').catch(() => '')) ?? '';
+    if (status.includes('Sem conexão') && status.includes('cache local')) break;
+  }
+  if (!status.includes('Sem conexão')) throw new Error(`selo "Sem conexão" ausente: ${status.slice(0, 200)}`);
+  if (!status.includes('cache local')) {
+    throw new Error(`leitura do cache offline não foi anunciada: ${status.slice(0, 200)}`);
+  }
+
+  // O seletor mantém o mapa base escolhido (o fallback é só de fonte).
+  const rotuloOffline = ((await page.textContent(seletor).catch(() => '')) ?? '').trim();
+  if (!rotuloOffline.includes('OpenStreetMap')) {
+    throw new Error(`preferência não preservada no modo offline: "${rotuloOffline}"`);
+  }
+
+  // Opções online ficam marcadas como indisponíveis.
+  await page.click(seletor);
+  const notas = await page.locator('.desktop-menu-popover .menu-item-note').count();
+  if (notas === 0) throw new Error('aviso "sem internet" ausente no seletor de mapa base');
+  await page.click(seletor);
+
+  // Ferramentas que exigem rede são bloqueadas em vez de falhar no escuro.
+  const streetViewBtn = page.locator('button[title*="Street View"]').first();
+  if (!(await streetViewBtn.isDisabled())) {
+    throw new Error('botão do Street View não foi desativado no modo offline');
+  }
+
+  await page.screenshot({ path: `${SHOTS}/11-offline-mapa-local.png` });
+  capturingOfflineNoise = false;
+
+  const ruins = offlineNoise.filter((e) => !/Failed to load resource|net::ERR_/i.test(e));
+  if (ruins.length > 0) throw new Error(ruins.slice(0, 5).join(' | '));
+
+  // Volta a ter conexão: o mapa base escolhido tem de ser restaurado sozinho.
+  capturingOfflineNoise = true;
+  await app.context().setOffline(false);
+
+  let statusVolta = '';
+  for (let i = 0; i < 30; i++) {
+    await page.waitForTimeout(500);
+    statusVolta = (await page.textContent('.status-bar').catch(() => '')) ?? '';
+    if (statusVolta.includes('restabelecida')) break;
+  }
+  await page.waitForTimeout(1200);
+  capturingOfflineNoise = false;
+
+  if (!statusVolta.includes('restabelecida')) {
+    throw new Error(`volta de conexão não restaurou o mapa: ${statusVolta.slice(0, 200)}`);
+  }
+  const rotuloVolta = ((await page.textContent(seletor).catch(() => '')) ?? '').trim();
+  if (!rotuloVolta.includes('OpenStreetMap')) {
+    throw new Error(`preferência do usuário não foi restaurada: "${rotuloVolta}"`);
+  }
+  const statusFinal = (await page.textContent('.status-bar').catch(() => '')) ?? '';
+  if (statusFinal.includes('Sem conexão')) {
+    throw new Error(`indicador de offline permaneceu: ${statusFinal.slice(0, 200)}`);
+  }
+  await page.screenshot({ path: `${SHOTS}/12-online-restaurado.png` });
+
+  const ruinsFinais = offlineNoise.filter((e) => !/Failed to load resource|net::ERR_/i.test(e));
+  if (ruinsFinais.length > 0) throw new Error(ruinsFinais.slice(0, 5).join(' | '));
+  return 'cache offline anunciado e preferência restaurada';
+});
+
 await step('Sem erros de console ou exceções', async () => {
+  // Rede sempre restaurada antes da checagem final (se o passo anterior
+  // falhou no meio, a emulação de offline não pode mascarar o resultado).
+  capturingOfflineNoise = false;
+  await app.context().setOffline(false).catch(() => undefined);
   await page.waitForTimeout(800);
   const real = consoleErrors.filter(
     (e) => !/favicon|Download the React DevTools|Electron Security Warning/i.test(e),

@@ -35,6 +35,16 @@
 - **Cartografia Aberta:** CartoDB Positron (Light), Dark Matter e OpenStreetMap.
 - **Zoom Contínuo sem Travamentos:** Suporte a escala ultra-aproximada até o nível de zoom **24** com reamostragem suave de tiles, eliminando erros de "Map data not yet available".
 
+### 📴 Modo Offline (funciona sem internet)
+- **Cache automático em disco:** todos os mapas base online (Google Satélite, Google Híbrido, Google Ruas, Esri Satélite e OpenStreetMap) guardam os tiles baixados no disco — já abrem sem conexão e voltam a baixar sozinhos quando a rede retorna.
+- **Mapa base local de emergência:** sem conexão, o app troca automaticamente o mapa base online pelo **mapa vetorial local** (países + estados do Brasil embutidos no instalador) em vez de deixar a tela em branco.
+- **Novo mapa base “Satélite (Offline)”:** aponte uma **pasta de tiles `{z}/{x}/{y}`** ou um arquivo **`.mbtiles`** e veja imagem de satélite direto do disco, sem usar a internet — a escolha é validada e restaurada automaticamente a cada abertura do app.
+- **Preferência preservada e restaurada:** a sua escolha de mapa base (`Google Satélite`, `OpenStreetMap`…) **nunca é alterada** pelo modo offline — assim que a conexão volta, o mapa escolhido é redesenhado sozinho.
+- **Detecção dupla:** eventos `online`/`offline` do sistema **e** falha de 6 tiles seguidos (cobre quedas por DNS/roteador/captive portal, em que o navegador continua achando que está conectado), com retentativa automática a cada 45 s.
+- **Indicador na barra de status:** o selo **“Sem conexão”** mostra que o modo offline está ativo e o que isso implica.
+- **Ferramentas bloqueadas com explicação** (em vez de erro genérico): Google Street View 360°, importação ArcGIS REST e verificação de atualizações.
+- **100% local:** camadas (SHP, GPKG, GeoJSON, QGIS, MXD), projetos `.geodesk`, análise espacial, tabela de atributos, exportação Excel/CSV/KML/GeoJSON/PNG/PDF e amostras embutidas **não dependem de rede**.
+
 ### 🧭 Google Street View 360° Embutido
 - Ativação direta pela barra de ferramentas ou atalho **`S`**.
 - Marcador interativo **Pegman** sobre o mapa com coordenadas em tempo real.
@@ -146,10 +156,11 @@ geodesk/
 │   ├── analysis/            # Módulos de análise (Buffer, Intersect, Street View, etc.)
 │   ├── components/          # Componentes visuais da interface (Header, Panels, Modais)
 │   ├── export/              # Exportadores (Excel, PDF, KML, GeoJSON, PNG)
-│   ├── import/              # Carregadores de dados (SHP, GPKG, QGIS, GeoJSON)
-│   ├── map/                 # Instância e controles do OpenLayers (mapContext, basemaps)
+│   ├── import/              # Carregadores de dados (SHP, GPKG, MBTiles, QGIS, GeoJSON)
+│   ├── map/                 # Instância e controles do OpenLayers (mapContext, basemaps, cache de tiles)
 │   ├── styles/              # Folhas de estilo globais (CSS Moderno)
 │   ├── store.ts             # Gerenciamento de estado global (Zustand)
+│   ├── offline.ts           # Detecção de conectividade e modo offline
 │   ├── types.ts             # Definições de tipos e interfaces do sistema
 │   └── App.tsx              # Componente raiz da aplicação
 ├── electron-builder.yml     # Configuração de empacotamento NSIS e GitHub Releases

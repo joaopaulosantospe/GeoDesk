@@ -15,7 +15,33 @@ export type BasemapId =
   | 'satellite'
   | 'google_hybrid'
   | 'google_satellite'
-  | 'google_streets';
+  | 'google_streets'
+  /** Imagem de satélite lida do disco (pasta de tiles ou .mbtiles) — não usa rede. */
+  | 'offline_satellite';
+
+/**
+ * Fonte de imagem de satélite offline configurada pelo usuário.
+ * O caminho é o único dado persistido (no projeto `.geodesk` e no
+ * `localStorage`); nome, faixa de zoom e contagem são recalculados na abertura.
+ */
+export interface OfflineTilesRef {
+  kind: 'folder' | 'mbtiles';
+  path: string;
+}
+
+/** Informação completa da fonte offline, após a validação no disco. */
+export interface OfflineTilesInfo extends OfflineTilesRef {
+  /** Nome amigável (pasta escolhida ou nome do arquivo .mbtiles). */
+  name: string;
+  minZoom: number;
+  maxZoom: number;
+  /** Quantidade de tiles conhecida (pasta: arquivos; mbtiles: linhas). */
+  tiles: number;
+  /** Extensão dos arquivos de tile quando a fonte é uma pasta. */
+  ext?: string;
+  /** MIME type dos tiles (pasta: extensão; mbtiles: metadado `format`). */
+  mime?: string;
+}
 
 export interface FieldDef {
   name: string;
